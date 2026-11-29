@@ -199,7 +199,7 @@ def _http(http: dict | None, add) -> None:
             add("medium", "HSTS is disabled (max-age=0)", hsts)
         elif int(max_age.group(1)) < 15_552_000:
             add("low", "HSTS max-age is under 180 days", hsts)
-    csp = headers.get("content-security-policy", "")
+    csp = headers.get("content-security-policy") or ""
     missing = [h for h in SECURITY_HEADERS_LOW if not headers.get(h)]
     if "x-frame-options" in missing and re.search(r"(?:^|;)\s*frame-ancestors\s+", csp, re.I):
         missing.remove("x-frame-options")

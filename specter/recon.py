@@ -19,6 +19,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
+import certifi
 import dns.asyncresolver
 import dns.exception
 import dns.resolver
@@ -269,6 +270,9 @@ def _cert_time(value: str | None) -> datetime | None:
 
 async def tls_certificate(domain: str, port: int = 443) -> dict:
     context = ssl.create_default_context()
+    # Windows fetches some root CAs only on demand, which OpenSSL cannot
+    # trigger. Add certifi's roots on top of the system store.
+    context.load_verify_locations(cafile=certifi.where())
     context.set_alpn_protocols(["h2", "http/1.1"])
     try:
         _, writer = await asyncio.wait_for(
