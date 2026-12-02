@@ -134,6 +134,32 @@ def to_markdown(target: str, intel: dict, failures: dict, signals: list[dict], m
             out += ["", "### Partial failures", ""]
             out += [f"- **{k}**: {_cell(v)}" for k, v in api["errors"].items()]
 
+    if ipintel := intel.get("ipintel"):
+        out += ["", "## IP intelligence", ""]
+        for ip, info in ipintel.get("addresses", {}).items():
+            out += ["", f"### {ip}", ""]
+            if rdap := info.get("rdap"):
+                out.append(f"- **org**: {_cell(rdap.get('org'))}")
+                out.append(f"- **network**: {_cell(rdap.get('name'))}")
+                out.append(f"- **range**: {_cell(rdap.get('start_address'))} - {_cell(rdap.get('end_address'))}")
+                if cidrs := rdap.get("cidrs"):
+                    out.append(f"- **CIDR**: {', '.join(cidrs)}")
+            if asn := info.get("asn"):
+                out.append(f"- **ASN**: AS{asn['asn']} ({_cell(asn.get('holder'))})")
+                if prefixes := asn.get("announced_prefixes"):
+                    out += ["", f"  <details><summary>{len(prefixes)} netblock(s) announced by this ASN</summary>", ""]
+                    out += ["  ```"] + [f"  {p}" for p in prefixes] + ["  ```", "  </details>"]
+            if shodan := info.get("shodan"):
+                out.append(f"- **Shodan ports**: {', '.join(map(str, shodan.get('ports', []))) or '-'}")
+                if hostnames := shodan.get("hostnames"):
+                    out.append(f"- **Shodan hostnames**: {', '.join(hostnames)}")
+                if vulns := shodan.get("vulns"):
+                    out.append(f"- **Shodan vulns**: {', '.join(vulns)}")
+            if info.get("errors"):
+                out += [f"- **{k} error**: {_cell(v)}" for k, v in info["errors"].items()]
+        if ipintel.get("truncated"):
+            out.append(f"\n{ipintel['truncated']} more address(es) were not looked up.")
+
     if failures:
         out += ["", "## Module failures", ""]
         out += [f"- **{m}**: {_cell(e)}" for m, e in failures.items()]

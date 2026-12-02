@@ -1,4 +1,4 @@
-# SPECTER
+# SPECTER — passive recon
 
 ```
 ███████╗██████╗ ███████╗ ██████╗████████╗███████╗██████╗
@@ -186,6 +186,7 @@ and chains longer than five hops are blocked.
 | HTTP       | target                   | headers, title, tech fingerprint, cookie posture  |
 | WELL-KNOWN | target                   | `/.well-known/security.txt` and `/robots.txt`     |
 | API        | target, web.archive.org  | API specs, docs UIs, GraphQL, OIDC, JS API paths, archived API URLs |
+| IP-INTEL   | rdap.org, RIPEstat, Shodan InternetDB | who owns each resolved IP, that network's other announced netblocks, and anything Shodan has already (passively) seen there |
 
 Then the **signals engine** reads all of that and flags things like:
 
@@ -317,6 +318,7 @@ box-drawing characters, such as Windows Terminal with Cascadia Mono.
 | CT-LOGS    | every hostname from crt.sh. Notable ones are shown in red          |
 | WELL-KNOWN | the contents of `security.txt` and `robots.txt`, if published      |
 | API        | specs and their endpoints, docs UIs, GraphQL, OIDC, JS and archived API paths |
+| IP-INTEL   | each resolved address's owner, ASN, that ASN's other netblocks, and Shodan's InternetDB entry |
 
 Severity colours: **HIGH** red, **MEDIUM** amber, **LOW** yellow-green,
 **INFO** green.
@@ -425,6 +427,27 @@ CT-LOGS results are counted as API surface. They are shown in red in the
 CT-LOGS tab and reported once, as API hostnames, in SIGNALS.
 
 The API tab shows at most 300 rows. The saved report has the full list.
+
+### IP-INTEL
+
+For each resolved A/AAAA address (up to 5), entirely from public data - this
+module never scans or connects to the address itself:
+
+- **IP RDAP** (`rdap.org/ip/<address>`): the owning organization, the named
+  network, its address range and CIDR block.
+- **ASN netblocks** ([RIPEstat](https://stat.ripe.net/)): the announcing
+  ASN and its holder, plus every other netblock that same ASN announces -
+  this is how you find an organization's wider external footprint from a
+  single IP, without touching anything else. The tab shows up to 50; the
+  saved report has the full list.
+- **Shodan InternetDB** (`internetdb.shodan.io`, free, no key needed): open
+  ports, other hostnames, and CPEs Shodan's own internet-wide scanning has
+  already seen at that address, and any CVEs Shodan associates with it.
+  SPECTER does not scan the address itself; this is Shodan's existing data.
+
+A large CDN/cloud IP (Cloudflare, AWS, and similar) will show that provider
+as the owner and thousands of announced netblocks - that is expected, and
+tells you the target is behind a shared platform rather than its own network.
 
 ---
 

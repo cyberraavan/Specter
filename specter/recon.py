@@ -807,3 +807,128 @@ async def api_recon(client: httpx.AsyncClient, domain: str) -> dict:
     if len(out["errors"]) == len(checks):
         raise RuntimeError("all API checks failed: " + "; ".join(out["errors"].values()))
     return out
+
+
+# ------------------------------------------------------------------ IP intel
+
+MAX_ADDRESSES = 5
+MAX_PREFIXES_SHOWN = 50
+
+
+def _parse_ip_rdap(data: dict) -> dict:
+    org = None
+    for entity in data.get("entities", []):
+        org = _vcard_name(entity) or entity.get("handle")
+        if org:
+            break
+    cidrs = []
+    for cidr in data.get("cidr0_cidrs", []) or []:
+        prefix = cidr.get("v4prefix") or cidr.get("v6prefix")
+        length = cidr.get("length")
+        if prefix and length is not None:
+            cidrs.append(f"{prefix}/{length}")
+    return {
+        "name": data.get("name"),
+        "org": org,
+        "country": data.get("country"),
+        "type": data.get("type"),
+        "start_address": data.get("startAddress"),
+        "end_address": data.get("endAddress"),
+        "cidrs": cidrs,
+    }
+
+
+async def _ip_rdap(client: httpx.AsyncClient, ip: str) -> dict:
+    response = await client.get(
+        f"https://rdap.org/ip/{ip}", headers={"Accept": "application/rdap+json, application/json"}
+    )
+    response.raise_for_status()
+    return _parse_ip_rdap(response.json())
+
+
+async def _asn_info(client: httpx.AsyncClient, ip: str) -> dict | None:
+    """The announcing ASN for this address, and that ASN's other announced
+    netblocks - i.e. what else this same network operator has, found purely
+    from public routing data (RIPEstat), not by probing the address itself."""
+    network = await client.get(f"https://stat.ripe.net/data/network-info/data.json?resource={ip}")
+    network.raise_for_status()
+    data = network.json().get("data") or {}
+    asns = data.get("asns") or []
+    if not asns:
+        return None
+    asn = asns[0]
+    holder = None
+    overview = await client.get(f"https://stat.ripe.net/data/as-overview/data.json?resource=AS{asn}")
+    if overview.status_code == 200:
+        holder = (overview.json().get("data") or {}).get("holder")
+    prefixes: list[str] = []
+    announced = await client.get(f"https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS{asn}")
+    if announced.status_code == 200:
+        prefix_data = (announced.json().get("data") or {}).get("prefixes", [])
+        prefixes = sorted({p["prefix"] for p in prefix_data if p.get("prefix")})
+    return {
+        "asn": asn,
+        "holder": holder,
+        "resolved_prefix": data.get("prefix"),
+        "announced_prefixes": prefixes,
+    }
+
+
+async def _shodan_internetdb(client: httpx.AsyncClient, ip: str) -> dict | None:
+    """Shodan's free, keyless InternetDB: what Shodan's own passive internet-wide
+    scanning has already seen on this address. SPECTER does not scan it itself."""
+    response = await client.get(f"https://internetdb.shodan.io/{ip}")
+    if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    data = response.json()
+    return {
+        "ports": sorted(data.get("ports", [])),
+        "hostnames": sorted(data.get("hostnames", [])),
+        "cpes": sorted(data.get("cpes", [])),
+        "vulns": sorted(data.get("vulns", [])),
+        "tags": sorted(data.get("tags", [])),
+    }
+
+
+async def _one_ip(client: httpx.AsyncClient, ip: str) -> dict:
+    checks = {"rdap": _ip_rdap(client, ip), "asn": _asn_info(client, ip), "shodan": _shodan_internetdb(client, ip)}
+    results = await asyncio.gather(*checks.values(), return_exceptions=True)
+    out: dict = {"errors": {}}
+    for name, value in zip(checks, results, strict=True):
+        if isinstance(value, asyncio.CancelledError):
+            raise value
+        if isinstance(value, BaseException):
+            out["errors"][name] = str(value) or value.__class__.__name__
+            out[name] = None
+        else:
+            out[name] = value
+    return out
+
+
+async def ip_intel(client: httpx.AsyncClient, domain: str) -> dict:
+    """For each resolved address: who owns it (IP RDAP), what else that same
+    network operator announces (ASN netblocks), and what Shodan has already
+    passively seen there (open ports, other hostnames). Entirely passive -
+    this never scans or connects to the address itself, only public registry
+    and passive-scan-result APIs. Resolves its own A/AAAA independently of
+    the DNS module, so it stays a self-contained, parallel module like the
+    others.
+    """
+    resolver = _resolver()
+    addresses: list[str] = []
+    for rtype in ("A", "AAAA"):
+        try:
+            answer = await resolver.resolve(domain, rtype)
+            addresses += [r.to_text() for r in answer]
+        except dns.exception.DNSException:
+            continue
+    addresses = sorted(set(addresses))
+    if not addresses:
+        raise LookupError("no A/AAAA records to look up")
+    shown = addresses[:MAX_ADDRESSES]
+    results = await asyncio.gather(*(_one_ip(client, ip) for ip in shown))
+    return {
+        "addresses": dict(zip(shown, results, strict=True)),
+        "truncated": len(addresses) - len(shown),
+    }

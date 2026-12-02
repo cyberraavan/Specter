@@ -68,7 +68,7 @@ BOOT_LINES = [
     ("[>] enter a target domain and hit EXECUTE", GREEN),
 ]
 
-MODULES = ("dns", "rdap", "tls", "http", "ct", "wellknown", "api")
+MODULES = ("dns", "rdap", "tls", "http", "ct", "wellknown", "api", "ipintel")
 MODULE_LABELS = {
     "dns": "DNS",
     "rdap": "RDAP",
@@ -77,6 +77,7 @@ MODULE_LABELS = {
     "ct": "CT-LOGS",
     "wellknown": "WELL-KNOWN",
     "api": "API",
+    "ipintel": "IP-INTEL",
 }
 TABLE_COLUMNS = {
     "signals": ("SEV", "SIGNAL", "DETAIL"),
@@ -86,6 +87,7 @@ TABLE_COLUMNS = {
     "http": ("FIELD", "VALUE"),
     "ct": ("#", "HOSTNAME", "CERTS"),
     "api": ("SOURCE", "ITEM", "DETAIL"),
+    "ipintel": ("IP", "FIELD", "VALUE"),
 }
 API_ROW_LIMIT = 300
 SEVERITY_STYLE = {"high": f"bold {RED}", "medium": f"bold {AMBER}", "low": "#d7ff00", "info": MID}
@@ -121,6 +123,13 @@ def summarize(name: str, data) -> str:
         if data.get("errors"):
             parts.append("partial: " + ", ".join(data["errors"]))
         return ", ".join(parts)
+    if name == "ipintel":
+        orgs = {
+            info["rdap"]["org"]
+            for info in data["addresses"].values()
+            if info.get("rdap") and info["rdap"].get("org")
+        }
+        return f"{len(data['addresses'])} address(es), {', '.join(sorted(orgs)) or 'owner unknown'}"
     found =[path for path, entry in data.items() if entry.get("body")]
     return "found " + ", ".join(found) if found else "nothing published"
 
@@ -186,9 +195,11 @@ class AuthGate(ModalScreen[bool]):
                     (self.target_domain, f"bold {RED}"),
                     "\n\n",
                     (
-                        "SPECTER queries public sources (DNS, RDAP, certificate transparency) "
-                        "and makes one TLS handshake plus about 25 ordinary GET requests to the target "
-                        "(homepage, well-known files, common API doc paths, a few same-site scripts).\n\n",
+                        "SPECTER queries public sources (DNS, RDAP, certificate transparency, IP/ASN "
+                        "registries, Shodan's free InternetDB) and makes one TLS handshake plus about 25 "
+                        "ordinary GET requests to the target (homepage, well-known files, common API doc "
+                        "paths, a few same-site scripts). It never scans or connects to the target's IP "
+                        "address itself beyond that.\n\n",
                         GREEN,
                     ),
                     ("Confirm this domain is inside an authorized engagement scope.", f"bold {AMBER}"),
@@ -209,7 +220,7 @@ class AuthGate(ModalScreen[bool]):
 
 
 class Specter(App):
-    TITLE = "SPECTER"
+    TITLE = "SPECTER — passive recon"
     CSS_PATH = "specter.tcss"
     BINDINGS = [
         Binding("ctrl+s", "save_report", "Save report", priority=True),
@@ -256,6 +267,8 @@ class Specter(App):
                     yield RichLog(id="wellknown", wrap=True)
                 with TabPane("API", id="tab-api"):
                     yield DataTable(id="api", cursor_type="row")
+                with TabPane("IP-INTEL", id="tab-ipintel"):
+                    yield DataTable(id="ipintel", cursor_type="row")
             yield RichLog(id="opslog", wrap=True)
         yield Footer()
 
@@ -384,6 +397,7 @@ class Specter(App):
                 "ct": recon.ct_subdomains(client, domain),
                 "wellknown": recon.well_known(client, domain),
                 "api": recon.api_recon(client, domain),
+                "ipintel": recon.ip_intel(client, domain),
             }
             tasks = [asyncio.create_task(guarded(n, c)) for n, c in jobs.items()]
             try:
@@ -553,6 +567,38 @@ class Specter(App):
             extra = len(rows) - API_ROW_LIMIT
             rows = rows[:API_ROW_LIMIT] + [("--", f"... +{extra} more rows", "full list in the saved report")]
         self._fill("api", rows or [("--", "no API surface found", "")])
+
+    def _render_ipintel(self, data: dict) -> None:
+        hot = f"bold {RED}"
+        rows = []
+        for ip, info in data["addresses"].items():
+            ip_cell = Text(ip, style=hot)
+            if rdap := info.get("rdap"):
+                rows.append((ip_cell, "Org", rdap.get("org") or "unknown"))
+                rows.append((ip_cell, "Network", rdap.get("name") or "-"))
+                rows.append((ip_cell, "Country", rdap.get("country") or "-"))
+                rows.append((ip_cell, "Range", f"{rdap.get('start_address')} - {rdap.get('end_address')}"))
+                rows += [(ip_cell, "CIDR", cidr) for cidr in rdap.get("cidrs") or []]
+            if asn := info.get("asn"):
+                rows.append((ip_cell, "ASN", f"AS{asn['asn']} ({asn.get('holder') or 'unknown'})"))
+                prefixes = asn.get("announced_prefixes") or []
+                shown_prefixes = prefixes[:recon.MAX_PREFIXES_SHOWN]
+                rows += [(ip_cell, "Also announces", prefix) for prefix in shown_prefixes]
+                if len(prefixes) > recon.MAX_PREFIXES_SHOWN:
+                    rows.append((ip_cell, "Also announces", f"... +{len(prefixes) - recon.MAX_PREFIXES_SHOWN} more"))
+            if shodan := info.get("shodan"):
+                if shodan.get("ports"):
+                    rows.append((ip_cell, "Shodan ports", ", ".join(str(p) for p in shodan["ports"])))
+                rows += [(ip_cell, "Shodan hostname", host) for host in shodan.get("hostnames") or []]
+                if shodan.get("vulns"):
+                    rows.append((ip_cell, "Shodan vulns", Text(", ".join(shodan["vulns"]), style=hot)))
+            elif "shodan" not in (info.get("errors") or {}):
+                rows.append((ip_cell, "Shodan", "no data for this address"))
+            for check, error in (info.get("errors") or {}).items():
+                rows.append((ip_cell, f"{check} error", Text(error, style=AMBER)))
+        if data.get("truncated"):
+            rows.append(("--", "note", f"{data['truncated']} more address(es) not looked up"))
+        self._fill("ipintel", rows or [("--", "no addresses", "")])
 
     # ------------------------------------------------------------ actions
 

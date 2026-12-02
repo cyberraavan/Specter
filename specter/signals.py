@@ -70,6 +70,7 @@ def derive(intel: dict, failures: dict, target: str | None = None) -> list[dict]
     _ct(intel.get("ct"), target, add)
     _wellknown(intel.get("wellknown"), add)
     _api(intel.get("api"), intel.get("ct"), target, add)
+    _ipintel(intel.get("ipintel"), add)
 
     for module, error in failures.items():
         if module == "tls" and "CERTIFICATE_VERIFY_FAILED" in error:
@@ -304,3 +305,27 @@ def _api(api: dict | None, ct: list | None, target: str | None, add) -> None:
     archived = api.get("wayback") or []
     if archived:
         add("info", f"{len(archived)} archived API URLs on the Wayback Machine", _preview(archived))
+
+
+def _ipintel(ipintel: dict | None, add) -> None:
+    if not ipintel:
+        return
+    for ip, info in ipintel.get("addresses", {}).items():
+        if rdap := info.get("rdap"):
+            org = rdap.get("org")
+            if org:
+                add("info", f"{ip} is operated by {org}", rdap.get("name") or "")
+        if asn := info.get("asn"):
+            holder = asn.get("holder") or "unknown"
+            count = len(asn.get("announced_prefixes") or [])
+            add("info", f"{ip} is on AS{asn['asn']} ({holder})", f"{count} netblock(s) announced by this ASN")
+        if shodan := info.get("shodan"):
+            if shodan.get("vulns"):
+                add("medium", f"Shodan has flagged possible CVEs for {ip}", _preview(shodan["vulns"]))
+            ports = shodan.get("ports") or []
+            notable_ports = [p for p in ports if p not in (80, 443)]
+            if notable_ports:
+                add("low", f"Shodan has seen non-web ports open on {ip}", _preview([str(p) for p in notable_ports]))
+            other_hosts = shodan.get("hostnames") or []
+            if len(other_hosts) > 1:
+                add("info", f"Shodan has seen {len(other_hosts)} hostname(s) on {ip}", _preview(other_hosts))
